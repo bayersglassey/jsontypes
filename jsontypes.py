@@ -1,5 +1,6 @@
 #!/bin/env python3
 
+import re
 import json
 
 
@@ -57,11 +58,47 @@ class JsonType:
 
     """
 
-    def __init__(self, *values, match_verbose=False):
-        self.jt = ("void",)
+    def __init__(self, *values, match_verbose=False, _jt=("void",)):
+        self.jt = jt
         self.match_verbose = match_verbose
         for value in values:
             self.add(value)
+
+    def __str__(self):
+        return self.tostr()
+
+    @classmethod
+    def parse(self, text, **kwargs):
+        parser = JsonTypeParser(text)
+        return JsonType(_jt=parser.jt, **kwargs)
+
+    def tostr(self):
+        return self.tostr_jt(self.jt, depth=0)
+
+    def tostr_jt(self, jt, depth=0):
+        """Returns str."""
+        jt_tag = jt[0]
+        if jt_tag == "array":
+            sub_jt = jt[1]
+            sub_str = self.tostr_jt(sub_jt, depth+1)
+            return "[{}]".format(sub_str)
+        elif jt_tag == "object":
+            jt_dict = jt[1]
+            sub_strs = []
+            for key, sub_jt in jt_dict.items():
+                prefix = json.dumps(key) + ": "
+                sub_str = prefix + self.tostr_jt(sub_jt, depth+1)
+                sub_strs.append(sub_str)
+            return "{{{}}}".format(", ".join(sub_strs))
+        elif jt_tag == "union":
+            sub_jts = jt[1]
+            sub_strs = []
+            for sub_jt in sub_jts:
+                sub_str = self.tostr_jt(sub_jt, depth+1)
+                sub_strs.append(sub_str)
+            return " | ".join(sub_strs)
+        else:
+            return jt_tag
 
     def show(self):
         """Prints stuff and returns None."""
@@ -287,6 +324,68 @@ class JsonType:
         return jt_tag == value_tag
 
 
+class ParseError(Exception):
+    pass
+
+class JsonTypeParser:
+
+    def __init__(self, text):
+        tokens = self.tokenize(text)
+        self.jt = self.parse(tokens)
+
+    def tokenize(self, text):
+        STRING = r'"([^"\\\0-\x1F\x7F]+|\\u[a-fA-F0-9]{4}|\\["\\/bfnrt])*"'
+        LITERAL = r'any|void|undefined|number|boolean|string'
+        SYMBOL = r'[\[\]{}:,|]'
+        WHITESPACE = r'[ \n\r\t]'
+
+        def ident(scanner, token):
+            return token
+
+        scanner = re.Scanner([
+            (STRING, ident),
+            (LITERAL, ident),
+            (SYMBOL, ident),
+            (WHITESPACE, None),
+        ])
+
+        tokens, remainder = scanner.scan(text)
+        if remainder:
+            print("At: {}".format(remainder))
+            raise ValueError("Bad syntax")
+        return tokens
+
+    def raise_parse_error(self, tokens, i, msg="Parse error"):
+        token = tokens[i]
+        print(" ".join(tokens[:i]))
+        print("HERE: {}".format(token))
+        print(" ".join(tokens[i+1:]))
+        raise ParseError(msg)
+
+    def parse(self, tokens):
+        jt = None
+        jt_stack = []
+
+        for i, token in enumerate(tokens):
+            if token in ("[", "{"):
+                jt_stack.push((token, jt))
+                jt = None
+            elif token in ("]", "}"):
+            else:
+                if jt is not None:
+                    raise Exception("")
+
+        if jt_stack:
+            token, jt = jt_stack[0]
+            self.raise_parse_error(tokens, i,
+                "Unclosed {}".format(repr(token)))
+
+        if jt is None:
+            self.raise_parse_error(tokens, i, "No value")
+
+        return jt
+
+
 def test():
     v1 = {"a": 1, "b": [1, 2]}
     v2 = {"a": 100, "b": None, "c": "Hello"}
@@ -308,6 +407,9 @@ def test():
 
     assert j.match(v1)
     assert j.match(v2)
+
+    print(j)
+    assert str(j) == '{"a": number, "b": [number] | null, "c": undefined | string}'
 
     j.show()
 
