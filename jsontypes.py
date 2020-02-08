@@ -59,7 +59,7 @@ class JsonType:
     """
 
     def __init__(self, *values, match_verbose=False, _jt=("void",)):
-        self.jt = jt
+        self.jt = _jt
         self.match_verbose = match_verbose
         for value in values:
             self.add(value)
@@ -330,8 +330,10 @@ class ParseError(Exception):
 class JsonTypeParser:
 
     def __init__(self, text):
-        tokens = self.tokenize(text)
-        self.jt = self.parse(tokens)
+        self.text = text
+        self.tokens = self.tokenize(text)
+        self.i = 0
+        self.parse()
 
     def tokenize(self, text):
         STRING = r'"([^"\\\0-\x1F\x7F]+|\\u[a-fA-F0-9]{4}|\\["\\/bfnrt])*"'
@@ -355,35 +357,84 @@ class JsonTypeParser:
             raise ValueError("Bad syntax")
         return tokens
 
-    def raise_parse_error(self, tokens, i, msg="Parse error"):
-        token = tokens[i]
-        print(" ".join(tokens[:i]))
-        print("HERE: {}".format(token))
-        print(" ".join(tokens[i+1:]))
+    def peek_next_token(self):
+        try:
+            return self.tokens[i]
+        except IndexError:
+            return None
+
+    def next_token(self):
+        self.token = self.peek_next_token()
+        if self.token is None:
+            self.raise_parse_error("Unexpected end of input")
+        self.i += 1
+        return self.token
+
+    def raise_parse_error(self, msg="Parse error"):
+        print(" ".join(self.tokens[:self.i]))
+        if self.token is not None:
+            print("HERE: {}".format(self.token))
+            print(" ".join(self.tokens[self.i+1:]))
+        else:
+            print("HERE! (at the end)")
         raise ParseError(msg)
 
-    def parse(self, tokens):
-        jt = None
-        jt_stack = []
+    def parse(self):
+        token = self.next_token()
+        if token == "[":
+            sub_jt = self.parse()
+            jt = ("array", sub_jt)
+        elif token == "{":
+            jt_dict = {}
+            while True:
+                token = self.next_token()
+                if token == "}":
+                    break
 
-        for i, token in enumerate(tokens):
+                # Get key
+                if not token.startswith('"'):
+                    self.raise_parse_error("Expected: object key (string)")
+                key = json.loads(token)
+                token = self.next_token()
+                if token != ":":
+                    self.raise_parse_error("Expected: ':'")
+
+                # Get value
+                token = self.next_token()
+                sub_jt = self.parse()
+                jt_dict[key] = sub_jt
+
+                # Continue or break
+                token = self.next_token()
+                if token == "}":
+                    break
+                elif token != ",":
+                    self.raise_parse_error("Expected: ',' or '}'")
+            jt = ("object", jt_dict)
+
+        while True:
+            token = self.peek_next_token()
+            if token != ",":
+                break
+
             if token in ("[", "{"):
-                jt_stack.push((token, jt))
-                jt = None
+                group_stack.push((token, group))
+                group = None
             elif token in ("]", "}"):
+            elif group is None:
             else:
-                if jt is not None:
-                    raise Exception("")
+                if token != "|":
+                    self.raise_parse_error(tokens, i,
+                        "Expected: '|'")
+                
 
-        if jt_stack:
-            token, jt = jt_stack[0]
+        if group_stack:
+            token, group = group_stack[0]
             self.raise_parse_error(tokens, i,
-                "Unclosed {}".format(repr(token)))
+                "Unclosed '{}'".format(repr(token)))
 
-        if jt is None:
-            self.raise_parse_error(tokens, i, "No value")
 
-        return jt
+        return group
 
 
 def test():
@@ -434,3 +485,14 @@ def test():
     assert not j.match({"a": 1, "b": 2})
     assert not j.match({"a": 1, "b": [1, 2, "Q"]})
     assert not j.match({"a": 100, "c": "Hello"})
+
+
+def test_parser():
+    p = JsonTypeParser('[{"a": number, "b": undefined | string}]')
+    assert p.jt == ("array", ("object", {
+        "a": ("number",),
+        "b": ("union", [
+            ("undefined",),
+            ("string",),
+        ]),
+    }))
